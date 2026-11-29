@@ -1029,6 +1029,26 @@
    "title": "Changes made on the site are shown",
    "plain": "The page shows what was set up on the site itself and is not in the app.",
    "source": "359af0aa85"
+  },
+  "BR-26": {
+   "title": "Finance uploads and applies mid year files",
+   "plain": "A finance approver can upload a mid year file and apply it. No second person has to approve it.",
+   "source": "2d554cdb51"
+  },
+  "PO-06": {
+   "title": "An order never asks for more than the request",
+   "plain": "An order can ask for what the request still has left to order and no more. What other approved orders have taken is counted first.",
+   "source": "e5f8b7c67e"
+  },
+  "PE-04": {
+   "title": "A claim is paid only after finance approves it",
+   "plain": "A claim approved by the manager cannot be paid yet. It can be paid once finance approves it.",
+   "source": "725aae5d70"
+  },
+  "EC-08": {
+   "title": "A claim stays within its month's budget",
+   "plain": "A claim can use only what the month of its posting date has left, and not a rupee more. It is refused as soon as it is saved, so it cannot be raised at all. Money left over from earlier months cannot be used.",
+   "source": "453ef3aeec"
   }
  }
 }

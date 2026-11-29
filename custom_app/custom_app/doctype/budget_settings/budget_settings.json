@@ -27,7 +27,7 @@
   },
   {
    "default": "0",
-   "description": "If checked, a Purchase Material Request can only consume the budget allocated to its own month (as per the Budget's Monthly Distribution). Unused budget of earlier months is not carried forward.",
+   "description": "If checked, a Purchase Material Request can only consume the budget allocated to its own month (as per the Budget's Monthly Distribution), and so can an Expense Claim, in the month of its Posting Date. Unused budget of earlier months is not carried forward.",
    "fieldname": "restrict_pr_to_current_month_budget",
    "fieldtype": "Check",
    "label": "Restrict PR to Current Month Budget"
@@ -64,7 +64,7 @@
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-11-28 12:00:00.000000",
+ "modified": "2026-11-29 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Custom App",
  "name": "Budget Settings",

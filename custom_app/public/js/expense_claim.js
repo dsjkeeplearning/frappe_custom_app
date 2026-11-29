@@ -4,6 +4,18 @@ frappe.ui.form.on('Expense Claim', {
         set_employee_filter_if_applicable(frm);
     },
 
+    refresh(frm) {
+        // A claim is paid only once finance has approved it, so the
+        // Create > Payment button waits for Finance Approved too.
+        if (
+            frm.doc.docstatus === 1 &&
+            frm.doc.workflow_state &&
+            frm.doc.workflow_state !== "Finance Approved"
+        ) {
+            frm.remove_custom_button(__("Payment"), __("Create"));
+        }
+    },
+
     employee(frm) {
         if (!frm.doc.employee) return;
 
