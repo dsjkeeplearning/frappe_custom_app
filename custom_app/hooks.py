@@ -67,6 +67,7 @@ doc_events = {
             "custom_app.api.purchase_order.validate_po_items",
             "custom_app.api.letter_head.set_letter_head"
         ],
+        "validate": "custom_app.api.purchase_order.validate_qty_against_request",
         "on_submit": "custom_app.api.supplier_quotation.update_ordered_qty_on_po_submit",
         "on_cancel": "custom_app.api.supplier_quotation.update_ordered_qty_on_po_cancel"
     },
@@ -74,7 +75,12 @@ doc_events = {
         "before_save": "custom_app.api.letter_head.set_letter_head",
     },
     "Expense Claim": {
-        "before_save": "custom_app.api.expense_claim.update_item_cost_center",
+        # The cost center is set first, then the month's budget is checked.
+        "before_save": [
+            "custom_app.api.expense_claim.update_item_cost_center",
+            "custom_app.api.budget_control.validate_expense_claim",
+        ],
+        "before_submit": "custom_app.api.budget_control.validate_expense_claim",
         "after_insert": (
             "custom_app.api.expense_claim.notify_approver_on_create"
         ),

@@ -420,6 +420,50 @@ class TestPurchaseOrder(SiteTest):
 		self.assertIn("custom_cost_center", mandatory_custom_fields("Request for Quotation"))
 
 
+class TestOrderQuantity(SiteTest):
+	def setUp(self):
+		super().setUp()
+		self.site.add("Material Request Item", "row-1", parent="PR-1", item_code="Books", stock_qty=10)
+		self.ordered = 0
+		self.site.answer("from `tabPurchase Order Item` poi", lambda values: [[self.ordered]])
+
+	def order(self, *rows):
+		items = [
+			Doc(
+				**{
+					"idx": idx,
+					"material_request": "PR-1",
+					"material_request_item": "row-1",
+					"item_code": "Books",
+					**row,
+				}
+			)
+			for idx, row in enumerate(rows, start=1)
+		]
+		purchase_order.validate_qty_against_request(Doc("Purchase Order", name="PO-2", items=items), None)
+
+	def test_an_order_may_take_what_the_request_has_left_but_no_more(self):
+		self.ordered = 6
+		self.order({"stock_qty": 4})
+		self.assertRefused("has only 4 of 10 left to order", self.order, {"stock_qty": 4.5})
+		self.ordered = 10
+		self.assertRefused("already ordered 10", self.order, {"stock_qty": 1})
+		self.assertEqual(self.site.queries[-1][1]["order"], "PO-2")
+
+	def test_rows_of_one_order_on_one_request_row_are_added_up(self):
+		self.order({"stock_qty": 6}, {"stock_qty": 4})
+		self.assertRefused("asks for 11", self.order, {"stock_qty": 6}, {"stock_qty": 5})
+
+	def test_quantities_are_compared_in_the_stock_unit(self):
+		self.order({"qty": 1, "conversion_factor": 10})
+		self.assertRefused("asks for 12", self.order, {"qty": 1, "conversion_factor": 12})
+
+	def test_an_order_row_without_a_row_link_is_checked_by_its_item(self):
+		self.order({"stock_qty": 10, "material_request_item": None})
+		self.assertRefused("left to order", self.order, {"stock_qty": 11, "material_request_item": None})
+		self.assertEqual(self.site.queries[-1][1]["item_code"], "Books")
+
+
 class TestPurchaseInvoice(SiteTest):
 	def setUp(self):
 		super().setUp()
@@ -468,6 +512,29 @@ class TestPayment(SiteTest):
 
 	def test_a_customer_payment_needs_no_reference(self):
 		self.pay("Customer", [], unallocated=10)
+
+	def test_a_claim_is_paid_only_once_finance_has_approved_it(self):
+		self.site.add("Workflow", "Claims", document_type="Expense Claim", is_active=1)
+		self.site.add("Expense Claim", "EC-1", workflow_state="Finance Approved")
+		self.site.add("Expense Claim", "EC-2", workflow_state="Approved")
+
+		def claim(name):
+			return [Doc(idx=1, reference_doctype="Expense Claim", reference_name=name)]
+
+		self.pay("Employee", claim("EC-1"))
+		self.assertRefused("can be paid only after it is", self.pay, "Employee", claim("EC-2"))
+		self.pay("Employee", [Doc(idx=1, reference_doctype="Employee Advance", reference_name="ADV-1")])
+
+	def test_without_the_claim_workflow_a_submitted_claim_can_be_paid(self):
+		self.site.add("Expense Claim", "EC-2", workflow_state=None)
+		self.pay("Employee", [Doc(idx=1, reference_doctype="Expense Claim", reference_name="EC-2")])
+
+	def test_the_payment_button_waits_for_finance_approval(self):
+		script = (Path(__file__).resolve().parents[1] / "public" / "js" / "expense_claim.js").read_text(
+			encoding="utf-8"
+		)
+		self.assertIn('frm.doc.workflow_state !== "Finance Approved"', script)
+		self.assertIn('frm.remove_custom_button(__("Payment"), __("Create"))', script)
 
 	def test_a_payment_keeps_who_made_it_and_who_approved_it(self):
 		doc = Doc()

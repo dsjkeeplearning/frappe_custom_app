@@ -221,15 +221,62 @@ def validate_current_month_budget(doc):
     if not requested:
         return
 
-    month_start = get_first_day(doc.transaction_date)
-    month_end = get_last_day(doc.transaction_date)
+    check_month_budget(doc, doc.transaction_date, fiscal_year, requested, _("This PR"))
+
+
+def validate_expense_claim(doc, method=None):
+    """Allow an Expense Claim to use only what its month has left, as a PR does.
+
+    Runs while Restrict PR to Current Month Budget is on, on every save and on
+    approval, so a claim is refused as soon as it is raised. The month is the
+    one of the claim's posting date, the date it is counted in once approved
+    (see get_month_consumption) and posted to the ledger on. Each row counts
+    at its sanctioned amount, or its claimed amount while nothing is
+    sanctioned yet. A claim being rejected is not checked.
+    """
+    if not get_budget_settings().get("restrict_pr_to_current_month_budget"):
+        return
+
+    if "Rejected" in (doc.get("approval_status"), doc.get("workflow_state")) or not doc.posting_date:
+        return
+
+    try:
+        fiscal_year = get_fiscal_year(doc.posting_date, company=doc.company, verbose=0)[0]
+    except FiscalYearError:
+        return
+
+    claimed = {}
+    for row in doc.get("expenses") or []:
+        cost_center = row.cost_center or doc.get("cost_center")
+        if not (row.default_account and cost_center):
+            continue
+        key = (row.default_account, cost_center)
+        claimed[key] = claimed.get(key, 0) + (flt(row.sanctioned_amount) or flt(row.amount))
+
+    if not claimed:
+        return
+
+    check_month_budget(
+        doc, doc.posting_date, fiscal_year, claimed, _("This claim"), for_material_request=False
+    )
+
+
+def check_month_budget(doc, on_date, fiscal_year, amounts, this_label, for_material_request=True):
+    """Refuse an amount that is more than its month's budget less what the month has used.
+
+    amounts: (account, cost center) -> amount of the document being saved.
+    """
+    month_start = get_first_day(on_date)
+    month_end = get_last_day(on_date)
     month_name = month_start.strftime("%B")
     currency = frappe.get_cached_value("Company", doc.company, "default_currency")
 
-    for (account, cost_center), amount in requested.items():
-        month_budget = get_month_budget(doc.company, fiscal_year, account, cost_center, month_name)
+    for (account, cost_center), amount in amounts.items():
+        month_budget = get_month_budget(
+            doc.company, fiscal_year, account, cost_center, month_name, for_material_request
+        )
         if month_budget is None:
-            # No Budget applicable on Material Request for this head.
+            # No Budget for this head (applicable on Material Request, for a PR).
             continue
 
         used = get_month_consumption(doc, account, cost_center, month_start, month_end)
@@ -242,7 +289,7 @@ def validate_current_month_budget(doc):
                     "<br><br>Budget for the month: {4}"
                     "<br>Already used (PR/EC/JE): {5}"
                     "<br>Available: {6}"
-                    "<br>This PR: {7}"
+                    "<br>{7}: {8}"
                     "<br><br>Unused budget of previous months cannot be used."
                 ).format(
                     month_name,
@@ -252,16 +299,22 @@ def validate_current_month_budget(doc):
                     frappe.bold(fmt_money(month_budget, currency=currency)),
                     fmt_money(used, currency=currency),
                     frappe.bold(fmt_money(max(available, 0), currency=currency)),
+                    this_label,
                     frappe.bold(fmt_money(amount, currency=currency)),
                 ),
                 title=_("Monthly Budget Exceeded"),
             )
 
 
-def get_month_budget(company, fiscal_year, account, cost_center, month_name):
-    """Return the month's budget, or None when no MR-applicable Budget exists."""
+def get_month_budget(company, fiscal_year, account, cost_center, month_name, for_material_request=True):
+    """Return the month's budget, or None when no such Budget exists.
+
+    For a PR only Budgets applicable on Material Request count. For an Expense
+    Claim every submitted Budget of the account and cost center counts.
+    """
+    applicable = "and b.applicable_on_material_request = 1" if for_material_request else ""
     budgets = frappe.db.sql(
-        """
+        f"""
         select ba.budget_amount, b.monthly_distribution
         from `tabBudget` b
         inner join `tabBudget Account` ba on ba.parent = b.name
@@ -270,7 +323,7 @@ def get_month_budget(company, fiscal_year, account, cost_center, month_name):
             and b.fiscal_year = %(fiscal_year)s
             and b.budget_against = 'Cost Center'
             and b.cost_center = %(cost_center)s
-            and b.applicable_on_material_request = 1
+            {applicable}
             and ba.account = %(account)s
         """,
         {
@@ -333,6 +386,7 @@ def get_month_consumption(doc, account, cost_center, month_start, month_end):
         from `tabExpense Claim Detail` ecd
         inner join `tabExpense Claim` ec on ecd.parent = ec.name
         where ec.docstatus = 1
+            and ec.name != %(name)s
             and ec.company = %(company)s
             and ec.posting_date between %(from_date)s and %(to_date)s
             and ecd.default_account = %(account)s

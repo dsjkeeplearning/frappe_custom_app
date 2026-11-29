@@ -111,6 +111,92 @@ class TestMonthBudget(SiteTest):
 		self.check(999999, material_request_type="Material Transfer")
 
 
+class TestClaimMonthBudget(SiteTest):
+	def setUp(self):
+		super().setUp()
+		self.site.add("Company", COMPANY)
+		self.budgets = [{"budget_amount": 120000, "monthly_distribution": None}]
+		self.site.answer("select ba.budget_amount, b.monthly_distribution", lambda values: self.budgets)
+		self.patch("custom_app.api.budget_control.get_fiscal_year", lambda *a, **k: ("2026-2027",))
+		self.used = 0
+		self.patch("custom_app.api.budget_control.get_month_consumption", lambda *a: self.used)
+		self.settings = frappe._dict(restrict_pr_to_current_month_budget=1)
+		self.patch("custom_app.api.budget_control.get_budget_settings", lambda: self.settings)
+
+	def claim(self, *rows, **values):
+		budget_control.validate_expense_claim(
+			Doc(
+				"Expense Claim",
+				**{
+					"name": "EC-1",
+					"company": COMPANY,
+					"posting_date": "2026-10-15",
+					"cost_center": "Library - TC",
+					"approval_status": "Draft",
+					"expenses": [Doc(default_account="Books - TC", cost_center="Library - TC", **row) for row in rows],
+					**values,
+				},
+			)
+		)
+
+	def test_a_claim_may_use_only_what_its_month_has_left(self):
+		self.used = 7000
+		self.claim({"amount": 3000, "sanctioned_amount": 3000})
+		self.assertRefused("Insufficient budget for October 2026", self.claim, {"amount": 3000.01})
+		self.assertRefused("This claim", self.claim, {"amount": 4000})
+
+	def test_the_claims_posting_date_decides_the_month(self):
+		asked = []
+
+		def month_budget(company, fiscal_year, account, cost_center, month, for_material_request):
+			asked.append((month, for_material_request))
+			return 10000
+
+		self.patch("custom_app.api.budget_control.get_month_budget", month_budget)
+		self.claim({"amount": 100}, posting_date="2026-11-03")
+		self.assertEqual(asked, [("November", False)])
+
+	def test_rows_of_one_claim_on_one_account_are_added_up(self):
+		self.claim({"amount": 6000}, {"amount": 4000})
+		self.assertRefused("Insufficient", self.claim, {"amount": 6000}, {"amount": 4000.01})
+
+	def test_the_sanctioned_amount_counts_once_it_is_set(self):
+		self.used = 9000
+		self.claim({"amount": 5000, "sanctioned_amount": 1000})
+		self.assertRefused("Insufficient", self.claim, {"amount": 5000})
+
+	def test_a_claim_being_rejected_is_not_checked(self):
+		self.used = 10000
+		self.claim({"amount": 1}, approval_status="Rejected")
+		self.claim({"amount": 1}, workflow_state="Rejected")
+		self.assertRefused("Insufficient", self.claim, {"amount": 1})
+
+	def test_claims_are_checked_only_while_the_month_rule_is_on(self):
+		self.used = 10000
+		self.settings = frappe._dict(restrict_pr_to_current_month_budget=0)
+		self.claim({"amount": 999999})
+
+	def test_a_claim_counts_every_budget_of_its_account(self):
+		budget_control.get_month_budget(
+			COMPANY, "2026-2027", "Books - TC", "Library - TC", "October", for_material_request=False
+		)
+		self.assertNotIn("applicable_on_material_request", self.site.queries[-1][0])
+		budget_control.get_month_budget(COMPANY, "2026-2027", "Books - TC", "Library - TC", "October")
+		self.assertIn("applicable_on_material_request", self.site.queries[-1][0])
+
+
+class TestClaimConsumption(SiteTest):
+	def test_a_claim_does_not_count_itself_as_used(self):
+		for table in ("from `tabMaterial Request Item` mri", "from `tabExpense Claim Detail` ecd", "from `tabGL Entry` gle"):
+			self.site.answer(table, [[0]])
+		budget_control.get_month_consumption(
+			Doc(name="EC-1", company=COMPANY), "Books - TC", "Library - TC", date(2026, 10, 1), date(2026, 10, 31)
+		)
+		claims = [(query, values) for query, values in self.site.queries if "`tabExpense Claim Detail`" in query]
+		self.assertIn("ec.name != %(name)s", claims[0][0])
+		self.assertEqual(claims[0][1]["name"], "EC-1")
+
+
 class TestBackdatedRequest(SiteTest):
 	def check(self, when, before=None, new=False):
 		with patch.object(budget_control, "today", lambda: "2026-10-15"):
@@ -743,6 +829,18 @@ class TestBudgetUpload(SiteTest):
 		self.assertTrue(result["has_error"])
 		self.assertIn("Row 2, Column 2 (April) for Account 'Books - TC'", result["errors"][0])
 		self.assertFalse(self.preview(["Books - TC", *[1] * 12])["has_error"])
+
+
+class TestMidYearAccess(unittest.TestCase):
+	def test_finance_approvers_create_and_apply_a_mid_year_file(self):
+		meta = json.loads(
+			(DOCTYPES / "mid_year_budget_upload" / "mid_year_budget_upload.json").read_text(encoding="utf-8")
+		)
+		appliers = sorted(row["role"] for row in meta["permissions"] if row.get("create") and row.get("submit"))
+		self.assertEqual(appliers, ["Accounts Manager", "Finance Approver", "System Manager"])
+		fixtures = DOCTYPES.parents[1] / "fixtures" / "workflow.json"
+		workflows = json.loads(fixtures.read_text(encoding="utf-8"))
+		self.assertNotIn("Mid Year Budget Upload", [flow["document_type"] for flow in workflows])
 
 
 class TestMidYearUpload(SiteTest):

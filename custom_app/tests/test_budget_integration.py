@@ -1195,12 +1195,16 @@ class TestReportCarriesOverspend(ProcureToPayMixin, BudgetTestCase):
         # Simulates history: before the monthly restriction, Expense Claims
         # could overspend. Let actual expenses only warn, then claim 3,80,000
         # in September against 3,50,000 budget to the end of September.
+        # Claims now keep to their month too (EC-08), so the month rule is
+        # off while the old claim is made.
         frappe.db.set_value("Budget", self.data.budgets[ACCOUNT_A].name, "action_if_accumulated_monthly_budget_exceeded", "Warn")
+        self.set_settings(restrict_pr_to_current_month_budget=0)
         with self._frozen("2026-09-15"):
             claim = self.make_expense_claim(380_000)
             claim.posting_date = "2026-09-15"
             claim.save()
             apply_workflow(claim, "Approve")
+        self.set_settings(restrict_pr_to_current_month_budget=1)
 
         row = self.report_row()
         self.assertEqual(row["sep_consumed"], 380_000)
@@ -1639,7 +1643,8 @@ class TestQuotationRouteAndRules(ProcureToPayMixin, BudgetTestCase):
     def test_k8_expense_claim_paid_through_payment_entry(self):
         from hrms.overrides.employee_payment_entry import get_payment_entry_for_employee
 
-        claim = apply_workflow(self.make_expense_claim(12_000), "Approve")
+        # A claim is paid once finance has approved it (PE-04).
+        claim = apply_workflow(apply_workflow(self.make_expense_claim(12_000), "Approve"), "Finance Approve")
         payment = get_payment_entry_for_employee("Expense Claim", claim.name, bank_account="Bank Account - CDE")
         payment.posting_date = TODAY
         payment.reference_no = payment.custom_transaction_reference_number = "TBI-UTR-002"
