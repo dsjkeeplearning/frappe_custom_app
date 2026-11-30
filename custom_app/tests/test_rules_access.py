@@ -19,6 +19,7 @@ from custom_app.custom_app.page.finance_dashboard import finance_dashboard
 from custom_app.custom_app.page.hr_dashboard import hr_dashboard
 from custom_app.custom_app.page.purchase_timeline import purchase_timeline
 from custom_app.permissions import expense_claim, material_request, salary_slip, wb_task
+from custom_app.patches import give_ap_manager_invoice_read
 from custom_app.tests.fake_site import Doc, SiteTest
 
 APP = Path(__file__).resolve().parents[1]
@@ -232,6 +233,35 @@ class TestUserPermissions(SiteTest):
 	def test_a_user_with_no_employee_record_is_left_alone(self):
 		user_permission.manage_user_permissions(Doc(name="ghost@example.com"), None)
 		self.assertEqual(self.site.made, [])
+
+
+class TestApManagerReads(SiteTest):
+	def test_ap_managers_read_what_ap_users_read_to_approve_payments(self):
+		rules = {}
+		where = "custom_app.patches.give_ap_manager_invoice_read"
+		self.patch(f"{where}.add_permission", lambda doctype, role, level: rules.setdefault((doctype, role, level), set()))
+		self.patch(
+			f"{where}.update_permission_property",
+			lambda doctype, role, level, right, value: rules[(doctype, role, level)].add((right, value)),
+		)
+		give_ap_manager_invoice_read.execute()
+		self.assertEqual(rules, {})
+		self.site.add("Role", "AP Manager")
+		give_ap_manager_invoice_read.execute()
+		self.assertEqual(
+			rules,
+			{
+				("Purchase Invoice", "AP Manager", 0): {("read", 1), ("export", 1)},
+				("Purchase Order", "AP Manager", 0): {("read", 1), ("select", 1), ("export", 1)},
+				("Supplier", "AP Manager", 0): {("read", 1), ("export", 1)},
+			},
+		)
+		given = {right for rights in rules.values() for right, _ in rights}
+		self.assertTrue(given.isdisjoint({"create", "write", "submit", "cancel", "delete", "amend"}))
+
+	def test_the_ap_manager_reads_are_given_on_migrate(self):
+		patches = (APP / "patches.txt").read_text(encoding="utf-8")
+		self.assertIn("custom_app.patches.give_ap_manager_invoice_read", patches.split("[post_model_sync]")[1])
 
 
 class TestVendor(SiteTest):
