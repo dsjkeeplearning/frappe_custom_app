@@ -775,6 +775,11 @@
    "plain": "An employee is limited to their own record and company. HR and Admin are not, and can also send from the other companies' mailboxes.",
    "source": "6e3c47fa6c"
   },
+  "AC-08": {
+   "title": "AP Managers can read invoices",
+   "plain": "An AP Manager can open and export purchase invoices, purchase orders and suppliers, so they can approve the payments that pay them. They cannot make or change them.",
+   "source": "a1d0ba1ddc"
+  },
   "ED-01": {
    "title": "Everyone reads, system managers change",
    "plain": "Everyone who works in the Desk can open EOMS documents and their departments. Only system managers add, change or delete them, and only they see the New button.",
