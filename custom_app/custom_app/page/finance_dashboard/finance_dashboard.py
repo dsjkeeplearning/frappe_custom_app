@@ -8,22 +8,36 @@ from datetime import date
 # ROLE / PERMISSION HELPERS
 # ─────────────────────────────────────────────────────────────────
 
-def _is_system_manager():
-    """Return True if the current user has the System Manager role."""
-    return "System Manager" in frappe.get_roles(frappe.session.user)
+def _user_permitted_companies():
+    """The companies of the session user's Company user permissions."""
+    from frappe.permissions import get_user_permissions
+    permitted = get_user_permissions(frappe.session.user).get("Company", [])
+    return [p.get("doc") for p in permitted if p.get("doc")]
+
+
+def _sees_every_company():
+    """A System Manager, or an Institution Head with no Company user permission."""
+    roles = frappe.get_roles(frappe.session.user)
+    if "System Manager" in roles:
+        return True
+    return "Institution Head" in roles and not _user_permitted_companies()
 
 
 def _get_permitted_companies():
-    if _is_system_manager():
+    """
+    System Manager   -> every company
+    Institution Head -> the companies of their Company user permissions,
+                        or every company when they have none
+    Anyone else      -> none, so the data methods return nothing
+    """
+    if _sees_every_company():
         rows = frappe.db.sql("SELECT name FROM `tabCompany` ORDER BY name", as_dict=True)
         return [r.name for r in rows]
 
-    from frappe.permissions import get_user_permissions
-    permitted = get_user_permissions(frappe.session.user).get("Company", [])
-    names = [p.get("doc") for p in permitted if p.get("doc")]
-
-    if not names:
+    if "Institution Head" not in frappe.get_roles(frappe.session.user):
         return []
+
+    names = _user_permitted_companies()
 
     placeholders = ", ".join(["%s"] * len(names))
     rows = frappe.db.sql(
@@ -36,12 +50,15 @@ def _enforce_company(company_arg):
     """
     Validate / override the company argument passed to a whitelisted method.
 
-    - System Manager: use whatever was passed (or None = all companies)
-    - Institution Head: ignore what was passed and force the permitted list.
-      If exactly one permitted company exists return that name; otherwise
-      return None (caller must add their own IN-clause guard).
+    - System Manager, or Institution Head with no Company user permission:
+      use whatever was passed (or None = all companies)
+    - Institution Head with Company user permissions: ignore what was passed
+      and force the permitted list. If exactly one permitted company exists
+      return that name; otherwise return None (caller must add their own
+      IN-clause guard).
+    - Anyone else: "__NONE__", no data.
     """
-    if _is_system_manager():
+    if _sees_every_company():
         return company_arg
 
     permitted = _get_permitted_companies()
@@ -64,7 +81,7 @@ def _company_where(alias="pi", company_arg=None):
     Returns (extra_sql, args_dict).
     The snippet starts with ' AND …' so it can be appended directly.
     """
-    if _is_system_manager():
+    if _sees_every_company():
         if company_arg:
             return f" AND {alias}.company = %(company)s", {"company": company_arg}
         return "", {}
@@ -125,7 +142,7 @@ def get_filter_options():
         "fiscal_years": [r.name for r in fiscal_years],
         "suppliers": [r.name for r in suppliers],
         # Tell the frontend whether the company selector should be locked
-        "lock_company": not _is_system_manager(),
+        "lock_company": not _sees_every_company(),
     }
 
 
