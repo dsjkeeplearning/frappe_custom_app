@@ -877,13 +877,13 @@
   },
   "DB-02": {
    "title": "Heads are kept to their companies",
-   "plain": "An institution head sees only the companies they have permission for.",
-   "source": "08b8f8eb58"
+   "plain": "An institution head with company permissions sees only those companies.",
+   "source": "48385bf2e5"
   },
   "DB-03": {
    "title": "A head with no company permission",
-   "plain": "The HR and finance dashboards then show nothing, while the purchase timeline shows all companies.",
-   "source": "3637b2ea92"
+   "plain": "The finance dashboard and the purchase timeline then show all companies, while the HR dashboard shows nothing.",
+   "source": "acbdaa929f"
   },
   "DB-04": {
    "title": "The purchase timeline is for heads",
@@ -909,6 +909,11 @@
    "title": "Who opens the other pages",
    "plain": "Asset managers open the asset dashboard, and the finance roles download the budget file format.",
    "source": "596b633f62"
+  },
+  "DB-09": {
+   "title": "The finance dashboard is for heads",
+   "plain": "Only system managers and institution heads get figures from the finance dashboard.",
+   "source": "6545b939be"
   },
   "ST-01": {
    "title": "All three budget switches are on",

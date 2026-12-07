@@ -400,12 +400,39 @@ class TestDashboards(SiteTest):
 		self.assertEqual(finance_dashboard._enforce_company("KL"), "VU")
 		self.assertEqual(purchase_timeline._get_permitted_companies(), (["VU"], True))
 
-	def test_with_no_company_permission_hr_and_finance_show_nothing(self):
+	def filter_options(self):
+		for table in ("tabCost Center", "tabFiscal Year", "tabSupplier"):
+			self.site.answer(f"FROM `{table}`", [])
+		return finance_dashboard.get_filter_options()
+
+	def test_with_no_company_permission_the_hr_dashboard_shows_nothing(self):
 		self.log_in_as("Institution Head")
 		self.companies = []
 		self.assertEqual(hr_dashboard._resolve_company("CDE"), "__NONE__")
-		self.assertEqual(finance_dashboard._enforce_company("CDE"), "__NONE__")
-		self.assertEqual(finance_dashboard._company_where("pi", "CDE"), (" AND 1=0", {}))
+
+	def test_with_no_company_permission_the_finance_dashboard_shows_all(self):
+		self.log_in_as("Institution Head")
+		self.companies = []
+		self.assertEqual(finance_dashboard._get_permitted_companies(), ["CDE", "KL", "VU"])
+		self.assertEqual(finance_dashboard._enforce_company("KL"), "KL")
+		self.assertIsNone(finance_dashboard._enforce_company(None))
+		self.assertEqual(finance_dashboard._company_where("pi", None), ("", {}))
+		self.assertEqual(finance_dashboard._company_where("pi", "KL")[1], {"company": "KL"})
+		options = self.filter_options()
+		self.assertEqual((options["companies"], options["lock_company"]), (["CDE", "KL", "VU"], False))
+
+	def test_with_company_permissions_the_finance_dashboard_is_locked_to_them(self):
+		self.log_in_as("Institution Head")
+		options = self.filter_options()
+		self.assertEqual((options["companies"], options["lock_company"]), (["CDE", "VU"], True))
+
+	def test_the_finance_dashboard_gives_other_roles_nothing(self):
+		for companies in (["CDE"], []):
+			self.companies = companies
+			self.log_in_as("Employee")
+			self.assertEqual(finance_dashboard._get_permitted_companies(), [])
+			self.assertEqual(finance_dashboard._enforce_company("CDE"), "__NONE__")
+			self.assertEqual(finance_dashboard._company_where("pi", "CDE"), (" AND 1=0", {}))
 
 	def test_with_no_company_permission_the_purchase_timeline_shows_all(self):
 		self.log_in_as("Institution Head")
