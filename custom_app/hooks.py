@@ -145,6 +145,11 @@ scheduler_events = {
         ],
         "0 4 1 * *": [
             "custom_app.tasks.employee_contract_expiry_alert.send_contract_expiry_alerts"
+        ],
+        # Hourly at :30, between HRMS's own hourly attendance runs: rebuild
+        # attendance for biometric punches that arrived after the day was marked.
+        "30 * * * *": [
+            "custom_app.tasks.reprocess_late_checkins.run_hourly"
         ]
     }
 }
