@@ -26,6 +26,7 @@ from custom_app.overrides.leave_application import CustomLeaveApplication, Leave
 from custom_app.overrides.salary_slip import CustomSalarySlip
 from custom_app.overrides.shift_request import CustomShiftRequest, ShiftRequest
 from custom_app.tasks import employee_contract_expiry_alert, end_probation, probation_reminder
+from custom_app.tasks import reprocess_late_checkins as late
 from custom_app.tests.fake_site import Doc, SiteTest
 from custom_app.utils.saturday_utils import is_first_third_fifth_saturday
 
@@ -462,6 +463,180 @@ class TestPaysquareImport(SiteTest):
 	def test_the_uploaded_zip_is_deleted_afterwards(self):
 		self.start(1, "HR User")
 		self.assertEqual(self.site.deleted, [("File", "F-1")])
+
+
+class TestLatePunches(unittest.TestCase):
+	"""Attendance marked before all of a day's biometric punches arrived (tasks/reprocess_late_checkins.py)."""
+
+	DAY = date(2026, 12, 15)
+
+	def shift(self, calc=late.FIRST_IN_LAST_OUT):
+		return frappe._dict(
+			last_sync_of_checkin="2026-12-18 00:01:00",
+			determine_check_in_and_check_out=late.ALTERNATING,
+			working_hours_calculation_based_on=calc,
+		)
+
+	def punch(
+		self, name="OUT-1", created="2026-12-16 10:46:00", shift="S", time="2026-12-15 18:06:51", **more
+	):
+		values = dict(
+			name=name,
+			employee="EMP-1",
+			time=time,
+			creation=created,
+			shift=shift,
+			shift_start="2026-12-15 09:00:00",
+			shift_actual_end="2026-12-15 23:00:00",
+		)
+		values.update(more)
+		return frappe._dict(values)
+
+	def attendance(self, name="ATT-1", **more):
+		values = dict(
+			name=name,
+			status="Absent",
+			owner="Administrator",
+			creation="2026-12-15 23:00:30",
+			in_time="2026-12-15 10:07:19",
+			out_time=None,
+			leave_application=None,
+			attendance_request=None,
+		)
+		values.update(more)
+		return frappe._dict(values)
+
+	def picked(self, punches, rows, shifts=None, **kwargs):
+		attendance = {("EMP-1", self.DAY): rows} if rows is not None else {}
+		shifts = {"S": self.shift()} if shifts is None else shifts
+		return [day["attendance"] for day in late.pick_days(punches, attendance, shifts, **kwargs)]
+
+	def test_a_day_marked_before_its_punches_arrived_is_marked_again(self):
+		self.assertEqual(self.picked([self.punch()], [self.attendance()]), ["ATT-1"])
+
+	def test_a_day_marked_after_its_punches_arrived_is_not_taken_again(self):
+		rebuilt = self.attendance(creation="2026-12-17 19:00:41")
+		self.assertEqual(self.picked([self.punch()], [rebuilt]), [])
+		self.assertEqual(self.picked([self.punch()], [rebuilt], include_rebuilt=True), ["ATT-1"])
+		older = self.punch(created="2026-12-15 19:00:00")
+		self.assertEqual(self.picked([older], [self.attendance()]), [])
+
+	def test_a_shift_not_yet_marked_is_left_to_hrms(self):
+		waiting = self.punch(shift_actual_end="2026-12-18 23:00:00")
+		self.assertEqual(self.picked([waiting], [self.attendance()]), [])
+		self.assertEqual(self.picked([self.punch()], [self.attendance()], shifts={}), [])
+
+	def test_a_punch_on_another_shift_is_taken_with_its_day(self):
+		other = self.punch(shift="S2")
+		shifts = {"S": self.shift(), "S2": self.shift()}
+		self.assertEqual(self.picked([other], [self.attendance()], shifts=shifts), ["ATT-1"])
+
+	def test_requests_leave_and_manual_attendance_are_left_alone(self):
+		for row in (
+			self.attendance(status="Present", attendance_request="REQ-1"),
+			self.attendance(status="On Leave", leave_application="LA-1"),
+			self.attendance(owner="hr.user@example.com"),
+			self.attendance(status="Work From Home"),
+		):
+			self.assertEqual(self.picked([self.punch()], [row]), [], row)
+
+	def test_a_late_punch_inside_the_day_changes_nothing(self):
+		mid_day = self.punch(time="2026-12-15 13:00:00")
+		full = self.attendance(
+			status="Present", in_time="2026-12-15 09:00:00", out_time="2026-12-15 18:00:00"
+		)
+		self.assertEqual(self.picked([mid_day], [full]), [])
+		every_pair = {"S": self.shift(calc="Every Valid Check-in and Check-out")}
+		self.assertEqual(self.picked([mid_day], [full], shifts=every_pair), ["ATT-1"])
+
+	def test_no_attendance_or_two_records_are_left_alone(self):
+		self.assertEqual(self.picked([self.punch()], None), [])
+		self.assertEqual(self.picked([self.punch()], [self.attendance("A"), self.attendance("B")]), [])
+
+	def run_with(self, days, marks=True, reset=None):
+		fake = MagicMock()
+		with (
+			patch.object(late, "frappe", fake),
+			patch.object(late, "nowdate", lambda: "2026-12-18"),
+			patch.object(late, "get_unlinked_punches", return_value=[self.punch()]),
+			patch.object(late, "get_attendance", return_value={}),
+			patch.object(late, "get_shifts", return_value={"S": self.shift()}),
+			patch.object(late, "pick_days", return_value=days),
+			patch.object(late, "should_mark", return_value=marks),
+			patch.object(late, "reset_day", side_effect=reset or (lambda day: {"S"})) as reset_day,
+		):
+			result = late.run(dry_run=False)
+		return fake, reset_day, result
+
+	def day(self, name):
+		return {
+			"employee": "EMP-1",
+			"date": self.DAY,
+			"shift": "S",
+			"attendance": name,
+			"late_punches": ["OUT-1"],
+		}
+
+	def test_a_holiday_the_shift_does_not_mark_is_left_alone(self):
+		_fake, reset_day, result = self.run_with([self.day("ATT-1")], marks=False)
+		self.assertEqual(result, [])
+		reset_day.assert_not_called()
+
+	def test_a_dry_run_of_the_re_marking_changes_nothing(self):
+		fake = MagicMock()
+		with (
+			patch.object(late, "frappe", fake),
+			patch.object(late, "nowdate", lambda: "2026-12-18"),
+			patch.object(late, "get_unlinked_punches", return_value=[self.punch()]),
+			patch.object(late, "get_attendance", return_value={("EMP-1", self.DAY): [self.attendance()]}),
+			patch.object(late, "get_shifts", return_value={"S": self.shift()}),
+			patch.object(late, "should_mark", return_value=True),
+			patch.object(late, "reset_day") as reset_day,
+		):
+			result = late.run(dry_run=True)
+		self.assertEqual([day["attendance"] for day in result], ["ATT-1"])
+		reset_day.assert_not_called()
+		fake.db.commit.assert_not_called()
+		fake.get_doc.assert_not_called()
+
+	def test_one_day_that_fails_does_not_stop_the_others(self):
+		def reset(day):
+			if day["attendance"] == "ATT-1":
+				raise frappe.ValidationError("cannot cancel")
+			return {"S"}
+
+		fake, reset_day, result = self.run_with([self.day("ATT-1"), self.day("ATT-2")], reset=reset)
+		self.assertEqual(reset_day.call_count, 2)
+		self.assertTrue(result[0].get("error"))
+		self.assertFalse(result[1].get("error"))
+		fake.db.rollback.assert_called_once_with(save_point="late_checkin_day")
+		fake.log_error.assert_called_once()
+		fake.db.commit.assert_called_once()
+		fake.get_doc.assert_called_once_with("Shift Type", "S")
+		fake.get_doc.return_value.process_auto_attendance.assert_called_once_with()
+
+	def test_the_day_is_put_back_on_the_present_shift(self):
+		fake = MagicMock()
+		attendance = MagicMock()
+		logs = {name: MagicMock(shift=None) for name in ("IN-1", "OUT-1")}
+
+		def moved_to(log, shift):
+			return lambda: setattr(log, "shift", shift)
+
+		for log in logs.values():
+			log.fetch_shift.side_effect = moved_to(log, "S2")
+		fake.get_all.return_value = list(logs)
+		fake.get_doc.side_effect = lambda doctype, name: attendance if doctype == "Attendance" else logs[name]
+		with patch.object(late, "frappe", fake):
+			shifts = late.reset_day(self.day("ATT-1"))
+		attendance.cancel.assert_called_once_with()
+		attendance.add_comment.assert_called_once()
+		for log in logs.values():
+			self.assertIsNone(log.attendance)
+			self.assertEqual(log.skip_auto_attendance, 0)
+			log.fetch_shift.assert_called_once_with()
+			log.db_update.assert_called_once_with()
+		self.assertEqual(shifts, {"S2"})
 
 
 if __name__ == "__main__":

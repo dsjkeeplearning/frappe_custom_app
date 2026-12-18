@@ -640,6 +640,21 @@
    "plain": "Days before joining and after leaving are blank, and people not employed in the period are left out.",
    "source": "af26ed2d4c"
   },
+  "AT-11": {
+   "title": "Late punches mark the day again",
+   "plain": "If biometric punches reach the system after a day's attendance was made, the day is marked again from all of its punches within the hour. The old record is kept, cancelled, with a note.",
+   "source": "418c6ad5cd"
+  },
+  "AT-12": {
+   "title": "Only attendance the system made is marked again",
+   "plain": "Leave, attendance requests, records made by a person, days with no record or two records and holidays are left as they are. A late punch between the first and last punch already counted changes nothing.",
+   "source": "47dbb27b9e"
+  },
+  "AT-13": {
+   "title": "The re-marking can be tried first",
+   "plain": "It can be run to show what it would do. One day that fails does not stop the rest.",
+   "source": "9489c3afe8"
+  },
   "LV-01": {
    "title": "No one decides on their own leave",
    "plain": "An employee cannot approve or reject their own leave.",
